@@ -1,0 +1,15 @@
+name: test
+on: [push, pull_request]
+jobs:
+  end-to-end:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install R and packages (Ubuntu binaries)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends r-base-core r-cran-seurat r-cran-dplyr \
+            r-cran-readxl r-cran-writexl r-cran-ggplot2 r-cran-patchwork r-cran-rcolorbrewer \
+            r-cran-hdf5r r-cran-ggrastr r-bioc-complexheatmap r-bioc-glmgampoi
+      - name: Run pipeline on synthetic 10x data
+        run: bash tests/run_test.sh
