@@ -1,63 +1,93 @@
-# 🧬 Single-Cell RNA-Seq Analysis Toolkit (Seurat + TCR)
+# Single-cell RNA-seq toolkit (Seurat + hashtags + TCR)
 
-This repository provides a modular R toolkit for end-to-end analysis of single-cell RNA-seq data using Seurat, including:
+[![test](https://github.com/ismaeliglesia/scRNAseq---modularized/actions/workflows/test.yml/badge.svg)](https://github.com/ismaeliglesia/scRNAseq---modularized/actions/workflows/test.yml)
 
-- Loading and preprocessing 10X Genomics data (Gene Expression, Antibody Capture, TCR)
-- Quality control filtering
-- SCTransform normalization with optional cell cycle correction
-- Dimensionality reduction (PCA, UMAP)
-- Clustering at multiple resolutions
-- Custom heatmap generation with annotated metadata
+A modular R toolkit for 10x Genomics single-cell experiments that combine **gene expression,
+cell hashing (HTO) and TCR sequencing**, from the `cellranger aggr` output to a QC'd, normalised and
+clustered Seurat object with per-cell clinical metadata and clonotype sizes.
 
----
+Each step is one function in `modules.R`, so the steps can be reused, reordered or swapped in other
+projects. `main.R` chains them together, with all settings in a single `config` list.
 
-## 📦 Requirements
-
-Before using this toolkit, install the following R packages:
-
-```R
-install.packages(c("Seurat", "dplyr", "readxl", "ggplot2", "scales", "RColorBrewer", "ComplexHeatmap", "grid"))
-remotes::install_github("ncborcherding/scRepertoire")
+```
+cellranger aggr output ──► load_RNA_data ──► qc_filtering ──► normalize_SCT ──► create_UMAP ──► findclusters_resolutions
+   GEX + HTO + TCR           demultiplex       mito / genes     SCTransform v2     elbow-chosen      multi-resolution
+   + metadata.xlsx           doublets, TCR      QC plots        cell-cycle regr.   PCs, UMAP, kNN    clustering + UMAPs
+                             clones, metadata                   gene masking
 ```
 
-## 📂 Files
+## What each step does
 
-- **modules.R**  
-  Contains reusable functions for each analysis step:  
-  - `load_RNA_data()`  
-  - `qc_filtering()`  
-  - `normalize_SCT()`  
-  - `create_UMAP()`  
-  - `findclusters_resolutions()`  
-  - `make_heatmap()`  
+| Function | Step | Key choices |
+|---|---|---|
+| `load_RNA_data()` | Reads the 10x `.h5`. If hashtags are present: CLR normalisation, `HTODemux`, keeps singlets. Assigns each cell to its library from the barcode suffix (`aggregation.csv`), adds TCR clonotypes (`scRepertoire`, `CTstrict`) and copies clinical metadata (e.g. `patient_code`) onto each cell. | Works with or without hashtags/TCR; stops with an explicit message if no cell matches the metadata file. |
+| `qc_filtering()` | Mitochondrial %, min/max genes per cell; violin plots before and after, overall and per patient. | Mito pattern is a parameter (`^MT-` human, `^mt-` mouse). |
+| `normalize_SCT()` | SCTransform v2; optional cell-cycle scoring and regression of S/G2M scores; removes TCR V(D)J and sex-linked genes from the variable genes; PCA. | Masking stops clonotype- and donor-sex-driven clusters, which would otherwise dominate in T-cell data. |
+| `create_UMAP()` | Picks the number of PCs at the elbow of the PCA variance curve (or a fixed number), then UMAP and the kNN/SNN graph. | Elbow = PC farthest from the line joining the first and last PCs. |
+| `findclusters_resolutions()` | Clusters at several resolutions and saves one labelled UMAP per resolution. | Compare resolutions before choosing one. |
+| `make_heatmap()` | ComplexHeatmap of the top markers (ranked by \|pct.1 − pct.2\|), split by a condition, with metadata annotation bars. | Highlights selected genes in bold. |
 
-- **main.R**  
-  Script to run the full analysis pipeline using the functions from `modules.R`. It sets working directories, loads data, runs QC, normalization, dimensionality reduction, and clustering.
-  
-- **utils.R**
-  Important utils and code for making the pipeline work.
+## Installation
 
-## 📝 How to use
+```r
+install.packages(c("Seurat", "dplyr", "readxl", "ggplot2", "patchwork", "RColorBrewer", "hdf5r", "ggrastr"))
+install.packages("BiocManager"); BiocManager::install(c("ComplexHeatmap", "glmGamPoi"))
+remotes::install_github("ncborcherding/scRepertoire")  # only for TCR data
+```
 
-1. Clone this repository or download the scripts
-2. Prepare your project directory with the following structure:
+Tested with R 4.3 and Seurat 5.0.
 
-```css
-   project_folder/
+## Usage
+
+1. Lay out your project like this:
+
+```
+project_folder/
 ├── count/
-│   ├── filtered_feature_bc_matrix.h5
-│   ├── aggregation.csv
-├── metadata.xlsx
+│   ├── filtered_feature_bc_matrix.h5   # cellranger aggr (GEX + Antibody Capture)
+│   └── aggregation.csv                 # column sample_id, one row per library
 ├── vdj/
-│   ├── filtered_contig_annotations.csv
-├── modules.R
-├── main.R
-├── utils.R
+│   └── filtered_contig_annotations.csv # optional, TCR
+└── metadata.xlsx                       # sample_id, hash, patient_code, ...
 ```
-3. Edit main.R to set the directories, project name and function flags:
-- R_directory: Absolute pathway of the folder in which the data is contained.
-- project_name: Name of the seurat_obj and the saved object (in RDS format).
-- Function flags: Look for all the options of each function and specify if different than default.
 
-## 💫 Output
-The output is a .RDS file with the normalized and clustered single cell experiment.
+`metadata.xlsx` has one row per library × hashtag. With `hash_prefix = "Sample"`, a row with
+`sample_id = libA, hash = 1` matches the cells of library `libA` that `HTODemux` assigned to the
+hashtag `Sample1`. Without hashtags, rows match on `sample_id` alone.
+
+2. Edit the `config` list at the top of `main.R` (paths, QC thresholds, resolutions, which
+   metadata columns to copy), then run:
+
+```bash
+Rscript main.R /path/to/project_folder
+# or keep main.R untouched and put your changes in a small file:
+Rscript main.R /path/to/project_folder my_overrides.R   # e.g. config$min_genes <- 300
+```
+
+The functions can also be used on their own after `source("utils.R"); source("modules.R")`.
+
+## Outputs
+
+```
+project_folder/output/
+├── <project_name>_final.rds   # Seurat object: SCT assay, PCA, UMAP, clusters, metadata, clonotypes
+├── sessionInfo.txt            # package versions used for the run
+└── plots/                     # QC violins (before/after, per patient) and one UMAP per resolution
+```
+
+## Testing
+
+`tests/run_test.sh` builds a small synthetic 10x project (2 libraries × 2 hashtags with doublets,
+3 cell types, mitochondrial, cell-cycle, TCR and sex genes) and runs the whole pipeline on it. It
+then checks that doublets are removed, that every cell gets its patient, that TCR/sex genes are
+masked and that clusters are produced. It runs on every push via GitHub Actions.
+
+```bash
+bash tests/run_test.sh
+```
+
+## Related work
+
+A Python counterpart, which benchmarks batch integration (Harmony, scVI, scANVI) and label
+transfer with `scib-metrics`, is in
+[sc-integration-benchmark](https://github.com/ismaeliglesia/sc-integration-benchmark).
